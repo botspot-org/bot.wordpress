@@ -304,6 +304,13 @@ class Bspt
         $this->loader->add_action("before_delete_post", "Bspt_Sync", "on_delete_post");
         $this->loader->add_action("bspt_retry_sync", "Bspt_Sync", "retry_sync");
 
+        $this->loader->add_action("init", "Bspt_Webhook_Handler", "maybe_register_after_update");
+        $this->loader->add_action(
+            Bspt_Webhook_Handler::REGISTER_AFTER_UPDATE_HOOK,
+            "Bspt_Webhook_Handler",
+            "register_after_update"
+        );
+
         // REST API webhook endpoint for enrichment status updates
         $this->loader->add_action("rest_api_init", "Bspt_Sync", "register_webhook_route");
     }

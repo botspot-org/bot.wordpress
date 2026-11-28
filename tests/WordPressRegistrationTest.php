@@ -82,6 +82,29 @@ if (!function_exists('wp_remote_post')) {
     }
 }
 
+if (!defined('HOUR_IN_SECONDS')) {
+    define('HOUR_IN_SECONDS', 3600);
+}
+// wp-cron: events land in a test-readable list of [hook, timestamp].
+if (!function_exists('wp_next_scheduled')) {
+    function wp_next_scheduled($hook)
+    {
+        foreach ($GLOBALS['bspt_test_cron'] as $event) {
+            if ($event[0] === $hook) {
+                return $event[1];
+            }
+        }
+        return false;
+    }
+}
+if (!function_exists('wp_schedule_single_event')) {
+    function wp_schedule_single_event($timestamp, $hook, $args = [])
+    {
+        $GLOBALS['bspt_test_cron'][] = [$hook, $timestamp];
+        return true;
+    }
+}
+
 class WordPressRegistrationTest extends TestCase
 {
     public static function setUpBeforeClass(): void
@@ -97,6 +120,7 @@ class WordPressRegistrationTest extends TestCase
         $GLOBALS['bspt_test_responses'] = [];
         $GLOBALS['bspt_test_errors'] = [];
         $GLOBALS['bspt_test_home_url'] = 'https://example.com';
+        $GLOBALS['bspt_test_cron'] = [];
     }
 
     private function stage($fragment, $code, array $body = [])
@@ -259,5 +283,134 @@ class WordPressRegistrationTest extends TestCase
 
         $this->assertFalse(Bspt_Webhook_Handler::register_webhook());
         $this->assertCount(0, $GLOBALS['bspt_test_requests']);
+    }
+
+    private function registeredVersion()
+    {
+        return get_option(Bspt_Webhook_Handler::REGISTERED_VERSION_OPTION);
+    }
+
+    private function currentVersion()
+    {
+        return defined('BSPT_VERSION') ? BSPT_VERSION : 'unknown';
+    }
+
+    private function scheduledHooks()
+    {
+        return array_map(function ($event) {
+            return $event[0];
+        }, $GLOBALS['bspt_test_cron']);
+    }
+
+    public function testAnUpdatedSiteQueuesOneRegistration()
+    {
+        $GLOBALS['bspt_test_options'][Bspt_Webhook_Handler::REGISTERED_VERSION_OPTION] = '3.7.12';
+
+        Bspt_Webhook_Handler::maybe_register_after_update();
+        Bspt_Webhook_Handler::maybe_register_after_update();
+
+        $this->assertSame(
+            [Bspt_Webhook_Handler::REGISTER_AFTER_UPDATE_HOOK],
+            $this->scheduledHooks()
+        );
+        // The request goes from wp-cron, never from the page view.
+        $this->assertCount(0, $GLOBALS['bspt_test_requests']);
+    }
+
+    public function testASiteThatNeverRecordedAVersionQueuesARegistration()
+    {
+        Bspt_Webhook_Handler::maybe_register_after_update();
+
+        $this->assertCount(1, $GLOBALS['bspt_test_cron']);
+    }
+
+    public function testNothingIsQueuedOnceThisVersionRegistered()
+    {
+        $GLOBALS['bspt_test_options'][Bspt_Webhook_Handler::REGISTERED_VERSION_OPTION] =
+            $this->currentVersion();
+
+        Bspt_Webhook_Handler::maybe_register_after_update();
+
+        $this->assertCount(0, $GLOBALS['bspt_test_cron']);
+    }
+
+    public function testNothingIsQueuedWithoutAnApiKey()
+    {
+        $GLOBALS['bspt_test_options'] = [];
+
+        Bspt_Webhook_Handler::maybe_register_after_update();
+
+        $this->assertCount(0, $GLOBALS['bspt_test_cron']);
+    }
+
+    public function testConnectRecordsTheVersionSoNoSecondRegistrationRuns()
+    {
+        $this->stage('/integrations/wordpress/register', 200, [
+            'webhook_id' => 'hook-uuid',
+            'webhook_secret' => 'hook-secret',
+        ]);
+
+        Bspt_Webhook_Handler::register_webhook();
+        Bspt_Webhook_Handler::maybe_register_after_update();
+
+        $this->assertSame($this->currentVersion(), $this->registeredVersion());
+        $this->assertCount(0, $GLOBALS['bspt_test_cron']);
+    }
+
+    public function testTheCronRunRegistersAndStoresTheNewSecret()
+    {
+        $this->stage('/integrations/wordpress/register', 200, [
+            'webhook_id' => 'hook-uuid',
+            'webhook_secret' => 'hook-secret',
+            'site_id' => 'site-uuid',
+        ]);
+
+        Bspt_Webhook_Handler::register_after_update();
+
+        $this->assertSame('hook-secret', get_option('bspt_webhook_secret'));
+        $this->assertSame($this->currentVersion(), $this->registeredVersion());
+        $this->assertCount(0, $GLOBALS['bspt_test_cron']);
+    }
+
+    public function testACoreOutageRetriesInAnHour()
+    {
+        $this->stage('/integrations/wordpress/register', 503);
+
+        $before = time();
+        Bspt_Webhook_Handler::register_after_update();
+
+        $this->assertFalse($this->registeredVersion());
+        $this->assertCount(1, $GLOBALS['bspt_test_cron']);
+        $this->assertGreaterThanOrEqual($before + HOUR_IN_SECONDS, $GLOBALS['bspt_test_cron'][0][1]);
+    }
+
+    public function testNoResponseRetriesInAnHour()
+    {
+        Bspt_Webhook_Handler::register_after_update();
+
+        $this->assertFalse($this->registeredVersion());
+        $this->assertCount(1, $GLOBALS['bspt_test_cron']);
+    }
+
+    public function testARejectedKeyStopsRetrying()
+    {
+        $this->stage('/integrations/wordpress/register', 401, ['detail' => 'bad key']);
+
+        Bspt_Webhook_Handler::register_after_update();
+
+        $this->assertSame($this->currentVersion(), $this->registeredVersion());
+        $this->assertCount(0, $GLOBALS['bspt_test_cron']);
+    }
+
+    public function testAConflictStopsRetrying()
+    {
+        $this->stage('/integrations/wordpress/register', 409, [
+            'detail' => 'Site example.com is registered to drupal',
+        ]);
+
+        Bspt_Webhook_Handler::register_after_update();
+
+        $this->assertSame($this->currentVersion(), $this->registeredVersion());
+        $this->assertCount(0, $GLOBALS['bspt_test_cron']);
     }
 }

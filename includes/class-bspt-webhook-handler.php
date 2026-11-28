@@ -25,6 +25,16 @@ if (!defined("WPINC")) {
 class Bspt_Webhook_Handler
 {
     /**
+     * Version that last registered with core; maybe_register_after_update() compares it.
+     */
+    const REGISTERED_VERSION_OPTION = "bspt_registered_version";
+
+    /**
+     * wp-cron hook that registers once after the plugin version changes.
+     */
+    const REGISTER_AFTER_UPDATE_HOOK = "bspt_register_after_update";
+
+    /**
      * Initialize the webhook handler.
      *
      * @since    2.8.0
@@ -481,7 +491,7 @@ class Bspt_Webhook_Handler
                 "headers" => [
                     "X-API-Key" => $api_key,
                     "Content-Type" => "application/json",
-                    "X-Plugin-Version" => defined("BSPT_VERSION") ? BSPT_VERSION : "unknown",
+                    "X-Plugin-Version" => self::plugin_version(),
                 ],
                 "body" => wp_json_encode([
                     "site_url" => home_url(),
@@ -541,7 +551,65 @@ class Bspt_Webhook_Handler
             Bspt_Options::set("tenant_id", $body["tenant_id"]);
         }
 
+        update_option(self::REGISTERED_VERSION_OPTION, self::plugin_version());
+
         return true;
+    }
+
+    private static function plugin_version()
+    {
+        return defined("BSPT_VERSION") ? BSPT_VERSION : "unknown";
+    }
+
+    /**
+     * Queue one registration when this version has not registered yet.
+     *
+     * An auto-update replaces the files without running the activation hook, so
+     * until an admin clicks Connect or Test connection, core never learns the new
+     * version and the site gets no connection row. Runs on every request; the
+     * register call itself goes to wp-cron so no page view waits on core.
+     *
+     * @since 3.7.13
+     */
+    public static function maybe_register_after_update()
+    {
+        if (empty(Bspt_Options::get("api_key"))) {
+            return;
+        }
+        if (get_option(self::REGISTERED_VERSION_OPTION) === self::plugin_version()) {
+            return;
+        }
+        if (wp_next_scheduled(self::REGISTER_AFTER_UPDATE_HOOK)) {
+            return;
+        }
+        wp_schedule_single_event(time(), self::REGISTER_AFTER_UPDATE_HOOK);
+    }
+
+    /**
+     * wp-cron handler for REGISTER_AFTER_UPDATE_HOOK.
+     *
+     * An outage (no response, 429, 5xx) retries in an hour. Any other failure is
+     * a rejected key or a domain another integration owns: retrying cannot clear
+     * it, so this version is marked done and the admin's next Connect registers.
+     *
+     * @since 3.7.13
+     */
+    public static function register_after_update()
+    {
+        if (empty(Bspt_Options::get("api_key"))) {
+            return;
+        }
+        if (self::register_webhook()) {
+            // The legacy fallback succeeds without recording the version.
+            update_option(self::REGISTERED_VERSION_OPTION, self::plugin_version());
+            return;
+        }
+        $status = self::$last_register_status;
+        if (0 === $status || 429 === $status || $status >= 500) {
+            wp_schedule_single_event(time() + HOUR_IN_SECONDS, self::REGISTER_AFTER_UPDATE_HOOK);
+            return;
+        }
+        update_option(self::REGISTERED_VERSION_OPTION, self::plugin_version());
     }
 
     /**
