@@ -263,6 +263,62 @@ check(
 wp_delete_post($post_id, true);
 
 // ---------------------------------------------------------------------------
+echo "\n=== 9. An updated site registers once, from wp-cron ===\n";
+
+$bspt_hook = Bspt_Webhook_Handler::REGISTER_AFTER_UPDATE_HOOK;
+check(
+    'maybe_register_after_update is hooked on init',
+    has_action('init', ['Bspt_Webhook_Handler', 'maybe_register_after_update']) !== false
+);
+check(
+    'register_after_update handles the cron hook',
+    has_action($bspt_hook, ['Bspt_Webhook_Handler', 'register_after_update']) !== false
+);
+
+Bspt_Options::set('api_key', 'sk_runtime_check');
+update_option(Bspt_Webhook_Handler::REGISTERED_VERSION_OPTION, '0.0.0');
+wp_clear_scheduled_hook($bspt_hook);
+Bspt_Webhook_Handler::maybe_register_after_update();
+check('a version change queues the cron event', (bool) wp_next_scheduled($bspt_hook));
+
+// Canned core answers instead of the network.
+$bspt_register_answer = ['response' => ['code' => 503], 'body' => ''];
+$bspt_fake_core = function ($pre, $args, $url) use (&$bspt_register_answer) {
+    return strpos($url, '/integrations/wordpress/register') !== false ? $bspt_register_answer : $pre;
+};
+add_filter('pre_http_request', $bspt_fake_core, 10, 3);
+
+wp_clear_scheduled_hook($bspt_hook);
+do_action($bspt_hook);
+$bspt_retry_at = wp_next_scheduled($bspt_hook);
+check(
+    'a 503 retries in about an hour',
+    $bspt_retry_at && $bspt_retry_at >= time() + HOUR_IN_SECONDS - 60,
+    'next run: ' . var_export($bspt_retry_at, true)
+);
+check(
+    'a 503 leaves the version unrecorded',
+    get_option(Bspt_Webhook_Handler::REGISTERED_VERSION_OPTION) === '0.0.0'
+);
+
+$bspt_register_answer = [
+    'response' => ['code' => 200],
+    'body' => wp_json_encode(['webhook_id' => 'hook-runtime', 'webhook_secret' => 'secret-runtime']),
+];
+wp_clear_scheduled_hook($bspt_hook);
+do_action($bspt_hook);
+check(
+    'a 200 records this version',
+    get_option(Bspt_Webhook_Handler::REGISTERED_VERSION_OPTION) === BSPT_VERSION
+);
+check('a 200 stores the webhook secret', get_option('bspt_webhook_secret') === 'secret-runtime');
+Bspt_Webhook_Handler::maybe_register_after_update();
+check('nothing is queued after this version registered', !wp_next_scheduled($bspt_hook));
+
+remove_filter('pre_http_request', $bspt_fake_core, 10);
+Bspt_Options::set('api_key', '');
+
+// ---------------------------------------------------------------------------
 echo "\n";
 if ($failures > 0) {
     echo "FAIL: {$failures} of {$checks} checks failed.\n";

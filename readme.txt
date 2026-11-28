@@ -4,7 +4,7 @@ Tags: structured-data, schema, ai, content, seo
 Requires at least: 5.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 3.7.12
+Stable tag: 3.7.13
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -131,6 +131,10 @@ Yes. Each subsite connects to BotSpot independently with its own access key. Net
 3. Developer tab with connection, sync, cache, and diagnostic tools.
 
 == Changelog ==
+
+= 3.7.13 =
+
+* Fixed: after an update, a connected site now reconnects to bot.spot once on its own, so bot.spot sees the new version without anyone clicking Connect. The request runs in the background and retries hourly while bot.spot cannot be reached.
 
 = 3.7.12 =
 
@@ -335,6 +339,10 @@ Yes. Each subsite connects to BotSpot independently with its own access key. Net
 * Initial push-based sync and appendix injection release.
 
 == Upgrade Notice ==
+
+= 3.7.13 =
+
+Connected sites reconnect to bot.spot once after the update, with no action needed.
 
 = 3.7.12 =
 
