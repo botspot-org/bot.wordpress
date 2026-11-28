@@ -2,7 +2,7 @@
 /**
  * Plugin Name: BotSpot
  * Description: Push-based content sync and AI appendix injection. Syncs content to locus-core and renders JSON-LD + appendix.
- * Version: 3.7.12
+ * Version: 3.7.13
  * Author: bot.spot Team
  * Author URI: https://bot.spot
  * License: GPLv2 or later
@@ -13,7 +13,7 @@
  * Requires PHP: 7.4
  *
  * @package Bspt
- * @version 3.7.12
+ * @version 3.7.13
  */
 
 // If this file is called directly, abort.
@@ -66,7 +66,7 @@ register_shutdown_function(function () {
 /**
  * Plugin version.
  */
-define('BSPT_VERSION', '3.7.12');
+define('BSPT_VERSION', '3.7.13');
 
 /**
  * Plugin file path
