@@ -570,27 +570,37 @@ class Bspt_Sync
         // Extract main content from the HTML
         $content = self::extract_main_content($html);
 
-        // Validate we got meaningful content
-        $stripped = wp_strip_all_tags($content);
-        if (mb_strlen($stripped) < 50) {
-            self::log_debug(sprintf(
-                'Post %d: extracted content too short (%d chars), falling back to post_content',
-                $post->ID,
-                mb_strlen($stripped)
-            ));
-            return [Bspt_Page_Builder::extract_content($post), 'extract_too_short'];
+        // A shared recommendation can easily clear 50 characters by itself.
+        // Only pay for builder extraction on weak renders. A short public page
+        // or a directory of links can still be the best copy we have.
+        $length = self::prose_length($content);
+        if ($length < 50) {
+            $stored = Bspt_Page_Builder::extract_content($post);
+            if (self::prose_length($stored) > $length || wp_strip_all_tags($content) === '') {
+                return [$stored, 'extract_too_short'];
+            }
         }
 
         return [$content, 'rendered_fetch'];
     }
 
     /**
-     * Extract main content from full page HTML
-     *
-     * Parses the document, picks the most likely content container, and strips
-     * boilerplate from within it. Regex container matching cannot express
-     * "the matching close tag", so a lazy capture silently truncated content at
-     * the first closing tag of any kind; DOM traversal has no such failure mode.
+     * Count text outside links without changing the HTML sent to ingest.
+     */
+    private static function prose_length($html)
+    {
+        $text = preg_replace('~<a(?=[\s>])[^>]*>.*?</a\s*>~is', '', $html);
+        if ($text === null) {
+            $text = $html;
+        }
+        $text = html_entity_decode(wp_strip_all_tags($text), ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8');
+        return mb_strlen(trim(preg_replace('/\s+/u', ' ', $text)));
+    }
+
+    /**
+     * Keep the cleaned body in document order. Themes can put recommendations
+     * in <article>, split the post across sibling widgets, or omit <main>.
+     * Picking any one of those containers silently loses the other sections.
      *
      * @since    2.10.0
      * @param    string    $html    Full page HTML.
@@ -622,110 +632,39 @@ class Bspt_Sync
 
         $xpath = new DOMXPath($doc);
 
-        // Container candidates, most specific first, paired with whether
-        // <aside> inside them is boilerplate rather than article content.
-        // //main, //article and the entry-content-class selector bound an
-        // article element directly, so an <aside> inside is a pull quote.
-        // The #content/#main/.site-content selectors are page-level wrappers
-        // in classic themes: they wrap the article AND <aside id="secondary">
-        // (the widget sidebar), so <aside> there is boilerplate and must go.
-        // XPath class matching pads with spaces so "entry-content" does not
-        // match "entry-content-teaser".
-        $candidates = [
-            ['query' => '//main', 'strip_aside' => false],
-            ['query' => '//article', 'strip_aside' => false],
-            [
-                'query' => "//*[@id='content' or @id='main-content' or @id='primary' or @id='main']",
-                'strip_aside' => true,
-            ],
-            [
-                'query' => "//*[contains(concat(' ', normalize-space(@class), ' '), ' entry-content ')"
-                    . " or contains(concat(' ', normalize-space(@class), ' '), ' post-content ')"
-                    . " or contains(concat(' ', normalize-space(@class), ' '), ' page-content ')"
-                    . " or contains(concat(' ', normalize-space(@class), ' '), ' content-area ')"
-                    . " or contains(concat(' ', normalize-space(@class), ' '), ' main-content ')]",
-                'strip_aside' => false,
-            ],
-            [
-                'query' => "//*[contains(concat(' ', normalize-space(@class), ' '), ' site-content ')]",
-                'strip_aside' => true,
-            ],
+        $body = $xpath->query('//body')->item(0);
+        if (!$body) {
+            return self::extract_main_content_fallback($html);
+        }
+
+        // A site header can contain a complete article teaser. Remove it as
+        // a unit, but keep editorial headers and pull quotes inside posts.
+        $editorial = "ancestor::main or ancestor::article or ancestor::*[@role='main']";
+        $content_classes = [
+            'entry-content', 'post-content', 'page-content', 'content-area', 'main-content',
+            'wp-block-post-content', 'elementor-widget-theme-post-content',
         ];
-
-        // Boilerplate to remove from inside a selected container. <header> is
-        // deliberately absent: themes wrap the post H1 in
-        // <header class="entry-header">, which is boilerplate only at page
-        // level (the fallback branch below).
-        $inner_boilerplate = 'script|style|noscript|nav|form|footer|template|iframe';
-
-        foreach ($candidates as $candidate) {
-            $nodes = $xpath->query($candidate['query']);
-            if ($nodes === false || $nodes->length === 0) {
-                continue;
-            }
-
-            $node = $nodes->item(0);
-            $tags = $candidate['strip_aside'] ? $inner_boilerplate . '|aside' : $inner_boilerplate;
-            self::remove_nodes($xpath, $node, $tags);
-
-            $content = self::inner_html($node);
-            if (mb_strlen(wp_strip_all_tags($content)) > 50) {
-                return trim($content);
-            }
+        foreach ($content_classes as $class) {
+            $editorial .= " or ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' $class ')]";
         }
 
-        // No usable container. Fall back to the body with the full strip — at
-        // this level the page <header> really is site chrome.
-        $body = $xpath->query('//body');
-        if ($body !== false && $body->length > 0) {
-            $node = $body->item(0);
-            self::remove_nodes($xpath, $node, $inner_boilerplate . '|header|aside');
-            return trim(self::inner_html($node));
-        }
-
-        return self::extract_main_content_fallback($html);
-    }
-
-    /**
-     * Remove every descendant of $context whose tag name is in $tags.
-     *
-     * @since    3.5.15
-     * @param    DOMXPath   $xpath
-     * @param    DOMNode    $context
-     * @param    string     $tags      Pipe-separated tag names.
-     * @return   void
-     */
-    private static function remove_nodes($xpath, $context, $tags)
-    {
-        $names = explode('|', $tags);
-        $conditions = [];
-        foreach ($names as $name) {
-            $conditions[] = "self::" . $name;
-        }
-
-        // Comments are nodes too. The regex implementation stripped them before
-        // matching; DOM serialisation would otherwise emit caching-plugin
-        // footprints and minifier banners straight into the ingest body.
-        $query = './/*[' . implode(' or ', $conditions) . '] | .//comment()';
-
-        $nodes = $xpath->query($query, $context);
-        if ($nodes === false) {
-            return;
-        }
-
-        // Snapshot before mutating. DOMXPath::query() already returns a static
-        // list (unlike getElementsByTagName), so this is belt-and-braces rather
-        // than load-bearing — but removing while iterating a DOMNodeList is a
-        // trap worth not re-learning.
-        $doomed = [];
-        foreach ($nodes as $node) {
-            $doomed[] = $node;
-        }
-        foreach ($doomed as $node) {
+        $remove = [
+            './/script', './/style', './/noscript', './/template', './/iframe',
+            './/nav', './/form', './/footer', './/comment()',
+            ".//*[@role='navigation' or @role='banner' or @role='contentinfo']",
+            './/*[@data-bsa-appendix]',
+            ".//header[not($editorial) and not(.//main or .//h1)"
+                . " and not(contains(concat(' ', normalize-space(@class), ' '), ' entry-header '))]",
+            ".//aside[not($editorial)]",
+        ];
+        // DOMXPath returns a static list, so removal cannot skip siblings.
+        foreach ($xpath->query(implode(' | ', $remove), $body) as $node) {
             if ($node->parentNode !== null) {
                 $node->parentNode->removeChild($node);
             }
         }
+
+        return trim(self::inner_html($body));
     }
 
     /**
