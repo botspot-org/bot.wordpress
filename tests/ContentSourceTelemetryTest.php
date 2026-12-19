@@ -182,6 +182,49 @@ class ContentSourceTelemetryTest extends TestCase
         return $post;
     }
 
+    public function test_link_only_render_cannot_displace_stored_prose()
+    {
+        $post = $this->published_post(340, '<p>Actual editorial copy from the post.</p>');
+        $GLOBALS['bspt_test_remote_response'] = [
+            'response' => ['code' => 200],
+            'body' => '<body><article><a href="/news/">' . str_repeat('Shared link ', 12) . '</a></article></body>',
+        ];
+
+        list($content, $source) = $this->invoke('fetch_rendered_content', [$post, 'https://example.com/x/']);
+
+        $this->assertSame('extract_too_short', $source);
+        $this->assertSame($post->post_content, $content);
+    }
+
+    public function test_short_render_survives_when_post_content_is_empty()
+    {
+        $post = $this->published_post(341, '');
+        $GLOBALS['bspt_test_remote_response'] = [
+            'response' => ['code' => 200],
+            'body' => '<body><main><p>Only available copy.</p></main></body>',
+        ];
+
+        list($content, $source) = $this->invoke('fetch_rendered_content', [$post, 'https://example.com/x/']);
+
+        $this->assertSame('rendered_fetch', $source);
+        $this->assertStringContainsString('Only available copy.', $content);
+    }
+
+    public function test_directory_of_links_survives_without_a_better_stored_body()
+    {
+        $post = $this->published_post(342, '');
+        $GLOBALS['bspt_test_remote_response'] = [
+            'response' => ['code' => 200],
+            'body' => '<body><main><a href="/one">One</a><a href="/two">Two</a></main></body>',
+        ];
+
+        list($content, $source) = $this->invoke('fetch_rendered_content', [$post, 'https://example.com/x/']);
+
+        $this->assertSame('rendered_fetch', $source);
+        $this->assertStringContainsString('/one', $content);
+        $this->assertStringContainsString('/two', $content);
+    }
+
     /**
      * A draft cannot be fetched over HTTP (no public URL), so extraction falls
      * back to the builder path — and must say so.

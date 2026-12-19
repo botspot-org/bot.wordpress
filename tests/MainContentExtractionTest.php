@@ -29,6 +29,59 @@ class MainContentExtractionTest extends TestCase
         return $ref->invoke(null, $html);
     }
 
+    public function test_elementor_header_article_cannot_replace_the_post()
+    {
+        $html = '<body><header class="elementor-location-header">'
+            . '<article class="elementor-post"><a href="/news/">'
+            . 'A shared recommendation long enough to pass the old length check'
+            . '</a></article></header>'
+            . '<div class="elementor-location-single"><h1>3PL-palvelut</h1>'
+            . '<div class="elementor-widget-theme-post-content"><p>First paragraph.</p>'
+            . '<p>Last paragraph.</p></div></div></body>';
+
+        $result = $this->extract($html);
+
+        $this->assertStringNotContainsString('shared recommendation', $result);
+        $this->assertStringContainsString('3PL-palvelut', $result);
+        $this->assertStringContainsString('First paragraph.', $result);
+        $this->assertStringContainsString('Last paragraph.', $result);
+    }
+
+    public function test_split_layout_keeps_all_sections_once_in_order()
+    {
+        $html = '<body><main><article><div class="entry-content">'
+            . '<p>First section with enough text to win the old selector by itself.</p>'
+            . '</div></article></main>'
+            . '<article>Second section</article><div class="custom-builder">Final section</div></body>';
+
+        $result = $this->extract($html);
+
+        $this->assertSame(1, substr_count($result, 'First section'));
+        $this->assertMatchesRegularExpression('/First section.*Second section.*Final section/s', $result);
+    }
+
+    public function test_wider_extraction_excludes_generated_content_and_site_chrome()
+    {
+        $html = '<body><div role="navigation">Menu links</div>'
+            . '<main><p>Original copy</p><div data-bsa-appendix><div>Generated FAQ</div></div></main>'
+            . '<div role="contentinfo">Legal links</div><template>Hidden content</template></body>';
+
+        $this->assertSame('Original copy', wp_strip_all_tags($this->extract($html)));
+    }
+
+    public function test_block_theme_preserves_standalone_title_and_editorial_aside()
+    {
+        $html = '<body><header><h1>Page title</h1></header>'
+            . '<div class="wp-block-post-content"><aside>Editorial callout</aside></div>'
+            . '<aside>Sidebar links</aside></body>';
+
+        $result = $this->extract($html);
+
+        $this->assertStringContainsString('Page title', $result);
+        $this->assertStringContainsString('Editorial callout', $result);
+        $this->assertStringNotContainsString('Sidebar links', $result);
+    }
+
     /**
      * A realistic theme page: site chrome outside the container, an
      * entry-header holding the H1 inside it, and several sibling blocks after
@@ -38,17 +91,6 @@ class MainContentExtractionTest extends TestCase
      */
     private function theme_page()
     {
-        // Deliberately NO <main> and NO <article>. Those two selectors capture
-        // up to </main> / </article>, and since a page has exactly one of each
-        // the lazy regex happens to land correctly. The truncation bug lives in
-        // the id= and class= selectors, whose capture terminates at the first
-        // closing tag of ANY kind — which is the shape most classic themes emit.
-        //
-        // The outer wrapper is class="entry-content", not id="content": #content
-        // and .site-content are page-level wrappers that can also contain the
-        // widget sidebar (see test_sidebar_aside_inside_page_level_wrapper_is_removed),
-        // so <aside> is stripped there. .entry-content bounds the article itself,
-        // so the in-content pull quote below is expected to survive here.
         return '<!DOCTYPE html><html><head><title>Roasting</title>'
             . '<style>.x{color:red}</style></head><body>'
             . '<header class="site-header"><nav><a href="/">Home</a> Site navigation chrome</nav></header>'
@@ -150,7 +192,7 @@ class MainContentExtractionTest extends TestCase
      * No recognised container: fall back to the body with the full strip,
      * page-level header included.
      */
-    public function test_falls_back_to_body_when_no_container_matches()
+    public function test_keeps_prose_with_an_unrecognised_wrapper()
     {
         $html = '<html><body>'
             . '<header>Site header chrome that should not be ingested</header>'
@@ -166,7 +208,7 @@ class MainContentExtractionTest extends TestCase
 
     /**
      * A container that matches the selector but holds almost nothing must not
-     * win over a later selector that has the real content.
+     * win over a later section that has the real content.
      */
     public function test_empty_container_does_not_shadow_a_real_one()
     {
