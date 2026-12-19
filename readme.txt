@@ -2,9 +2,9 @@
 Contributors: haavardmk
 Tags: structured-data, schema, ai, content, seo
 Requires at least: 5.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 3.7.13
+Stable tag: 3.7.14
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -131,6 +131,10 @@ Yes. Each subsite connects to BotSpot independently with its own access key. Net
 3. Developer tab with connection, sync, cache, and diagnostic tools.
 
 == Changelog ==
+
+= 3.7.14 =
+
+* Fixed: On some WordPress themes, bot.spot synced a recommended article link instead of the full post. Sync now keeps content across page sections, including posts built with Elementor.
 
 = 3.7.13 =
 
@@ -339,6 +343,10 @@ Yes. Each subsite connects to BotSpot independently with its own access key. Net
 * Initial push-based sync and appendix injection release.
 
 == Upgrade Notice ==
+
+= 3.7.14 =
+
+Fixes incomplete posts on some themes. If a post synced as a single link or missed sections, sync it again after updating.
 
 = 3.7.13 =
 
